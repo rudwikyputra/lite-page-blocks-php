@@ -26,7 +26,8 @@ final class Catalog
 
     /**
      * @param array<string, mixed> $request site, token, key (the editor session's public key)
-     * @param callable(string): (array{site: string, token: string, expires: string}|null) $findLicence
+     * @param callable(string, string): (array{site: string, token: string, expires: string}|null) $findLicence
+     *        (site, token sent by the site; the returned token must still equal it)
      * @param callable(array): array{blocks?: array, themes?: array, templates?: array} $content
      * @param array{kid: string, privatePem: string} $signingKey
      * @return array{status: int, body: array<string, mixed>}
@@ -39,7 +40,7 @@ final class Catalog
         if ($site === '' || $token === '' || $key === '') {
             return ['status' => 400, 'body' => ['error' => 'site, token and key are required']];
         }
-        $licence = $findLicence($site);
+        $licence = $findLicence($site, $token);
         if (!is_array($licence) || !hash_equals((string) ($licence['token'] ?? ''), $token)) {
             return ['status' => 403, 'body' => ['error' => 'unknown site or token']];
         }
