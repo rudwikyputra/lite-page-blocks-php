@@ -7,7 +7,7 @@ fills data-bound lists and data variables in the HTML rendered by `@litepagebloc
 composer require litepageblocks/page-builder
 ```
 
-Autoloads `LitePageBlocks\WeePage` (and `LitePageBlocks\Catalog`). Keep the composer version
+Autoloads `LitePageBlocks\LpbPage` (and `LitePageBlocks\Catalog`). Keep the composer version
 equal to the `@litepageblocks/*` npm version.
 
 This repository is a read-only mirror, generated on every release. Issues and changes go through

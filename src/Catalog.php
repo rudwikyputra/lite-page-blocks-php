@@ -88,14 +88,14 @@ final class Catalog
     public static function sign(string $text, string $privatePem): string
     {
         if (!openssl_sign($text, $der, $privatePem, OPENSSL_ALGO_SHA256)) {
-            throw new \RuntimeException('wpb catalog: signing failed');
+            throw new \RuntimeException('lpb catalog: signing failed');
         }
         return base64_encode(self::derToRaw($der));
     }
 
     /**
      * Encrypt for the editor session that sent `$clientPublic` (base64 raw P-256 point):
-     * fresh ECDH key → shared secret → HKDF-SHA256 (salt, info "wpb-catalog-v1|site") → AES-256-GCM, site as AAD.
+     * fresh ECDH key → shared secret → HKDF-SHA256 (salt, info "lpb-catalog-v1|site") → AES-256-GCM, site as AAD.
      *
      * @return array{v: int, key: string, salt: string, iv: string, data: string}
      */
@@ -103,23 +103,23 @@ final class Catalog
     {
         $raw = base64_decode($clientPublic, true);
         if ($raw === false || strlen($raw) !== 65 || $raw[0] !== "\x04") {
-            throw new \InvalidArgumentException('wpb catalog: invalid session key');
+            throw new \InvalidArgumentException('lpb catalog: invalid session key');
         }
         $peer = openssl_pkey_get_public(self::pem('PUBLIC KEY', hex2bin(self::P256_SPKI_PREFIX) . $raw));
         $mine = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
         if ($peer === false || $mine === false) {
-            throw new \RuntimeException('wpb catalog: EC key setup failed');
+            throw new \RuntimeException('lpb catalog: EC key setup failed');
         }
         $shared = openssl_pkey_derive($peer, $mine, 32);
         if ($shared === false) {
-            throw new \RuntimeException('wpb catalog: key agreement failed');
+            throw new \RuntimeException('lpb catalog: key agreement failed');
         }
         $salt = random_bytes(16);
         $iv = random_bytes(12);
-        $aes = hash_hkdf('sha256', $shared, 32, 'wpb-catalog-v1|' . $site, $salt);
+        $aes = hash_hkdf('sha256', $shared, 32, 'lpb-catalog-v1|' . $site, $salt);
         $data = openssl_encrypt($text, 'aes-256-gcm', $aes, OPENSSL_RAW_DATA, $iv, $tag, $site, 16);
         if ($data === false) {
-            throw new \RuntimeException('wpb catalog: encryption failed');
+            throw new \RuntimeException('lpb catalog: encryption failed');
         }
         $ec = openssl_pkey_get_details($mine)['ec'];
         $point = "\x04" . str_pad($ec['x'], 32, "\0", STR_PAD_LEFT) . str_pad($ec['y'], 32, "\0", STR_PAD_LEFT);
@@ -139,7 +139,7 @@ final class Catalog
         $out = '';
         for ($i = 0; $i < 2; $i++) {
             if (ord($der[$pos]) !== 0x02) {
-                throw new \RuntimeException('wpb catalog: bad signature encoding');
+                throw new \RuntimeException('lpb catalog: bad signature encoding');
             }
             $len = ord($der[$pos + 1]);
             $int = ltrim(substr($der, $pos + 2, $len), "\0");

@@ -10,12 +10,12 @@ namespace LitePageBlocks;
  * Port of `hydrateHtml` from @litepageblocks/core: fills data-bound lists and `{{ namespace.key }}` variables in
  * the HTML saved by the editor. Output is byte-for-byte the same as the JS version (see php/tests).
  *
- *   $html = WeePage::hydrate($page->html, data: ['capaian' => ['ton' => Capaian::sum('ton')]]);
- *   echo WeePage::document($page->toArray(), data: [...]);   // full HTML page
+ *   $html = LpbPage::hydrate($page->html, data: ['capaian' => ['ton' => Capaian::sum('ton')]]);
+ *   echo LpbPage::document($page->toArray(), data: [...]);   // full HTML page
  */
-final class WeePage
+final class LpbPage
 {
-    private const TEMPLATE_RE = '/<template data-wpb-item([^>]*)>([\s\S]*?)<\/template>/';
+    private const TEMPLATE_RE = '/<template data-lpb-item([^>]*)>([\s\S]*?)<\/template>/';
     private const VAR_RE = '/\{\{\s*(num:)?\s*([A-Za-z_][\w-]*(?:\.[\w-]+)+)\s*(?:\|\s*([^}]*?))?\s*\}\}/';
 
     /**
@@ -30,14 +30,17 @@ final class WeePage
      *        Null or empty = only this website's host (APP_URL, else SERVER_NAME), see ownHosts().
      * @param bool $allowPrivate allow loopback/private addresses without listing them (local dev only).
      */
-    public static function hydrate(string $html, array $data = [], array $sources = [], ?callable $fetchJson = null, ?array $allowedHosts = null, bool $allowPrivate = false): string
+    /**
+     * @param array<string, string> $slots Trusted host HTML for named slots (`<!--lpb-slot:NAME-->...<!--/lpb-slot:NAME-->`).
+     */
+    public static function hydrate(string $html, array $data = [], array $sources = [], ?callable $fetchJson = null, ?array $allowedHosts = null, bool $allowPrivate = false, array $slots = []): string
     {
         $inner = $fetchJson ?? [self::class, 'defaultFetch'];
         $hosts = $allowedHosts ?: self::ownHosts();
         $fetch = function (string $url, array $source) use ($inner, $hosts, $allowPrivate) {
             $reason = $hosts ? self::checkSourceUrl($url, $hosts, $allowPrivate) : 'no allowed hosts (set APP_URL or allowedHosts)';
             if ($reason !== null) {
-                throw new \RuntimeException("wpb: source refused ($reason)");
+                throw new \RuntimeException("lpb: source refused ($reason)");
             }
             return $inner($url, $source);
         };
@@ -46,8 +49,8 @@ final class WeePage
         $html = preg_replace_callback(self::TEMPLATE_RE, function (array $m) use ($sources, $fetch): string {
             $attrs = $m[1];
             $template = $m[2];
-            $source = self::findSource($sources, self::attr($attrs, 'data-wpb-source'));
-            $binding = json_decode(self::attr($attrs, 'data-wpb-binding') ?: '{}', true);
+            $source = self::findSource($sources, self::attr($attrs, 'data-lpb-source'));
+            $binding = json_decode(self::attr($attrs, 'data-lpb-binding') ?: '{}', true);
             $binding = is_array($binding) ? $binding : [];
             $empty = isset($binding['empty']) && $binding['empty'] !== '' ? self::emptyMessage((string) $binding['empty']) : '';
             if ($source === null) {
@@ -57,7 +60,7 @@ final class WeePage
                 $limit = isset($binding['limit']) ? (int) $binding['limit'] : null;
                 $json = $fetch(self::buildSourceUrl($source, $binding['params'] ?? [], $limit), $source);
                 $items = self::toBlockItems(self::mapSourceItems($source, self::extractItems($json, (string) ($source['itemsPath'] ?? ''))), $binding['fields'] ?? [], $limit);
-                $urls = array_values(array_filter(explode(',', self::attr($attrs, 'data-wpb-urls')), 'strlen'));
+                $urls = array_values(array_filter(explode(',', self::attr($attrs, 'data-lpb-urls')), 'strlen'));
                 return $items ? implode('', array_map(fn ($it) => self::fillTemplate($template, $it, $urls), $items)) : $empty;
             } catch (\Throwable) {
                 return $empty;
@@ -81,7 +84,7 @@ final class WeePage
             }
         }
 
-        return self::applyVariables($html, $data);
+        return self::applySlots(self::applyVariables($html, $data), $slots);
     }
 
     /**
@@ -90,11 +93,11 @@ final class WeePage
      * @param array<string, mixed> $page
      * @param array<string, mixed> $data
      */
-    public static function document(array $page, array $data = [], array $sources = [], ?callable $fetchJson = null, string $lang = 'id', ?array $allowedHosts = null, bool $allowPrivate = false, array $seo = []): string
+    public static function document(array $page, array $data = [], array $sources = [], ?callable $fetchJson = null, string $lang = 'id', ?array $allowedHosts = null, bool $allowPrivate = false, array $seo = [], array $slots = []): string
     {
         $doc = is_string($page['document'] ?? null) ? json_decode($page['document'], true) : ($page['document'] ?? []);
         $head = self::seoHead(is_array($doc) ? $doc : [], $seo + ['data' => $data]);
-        $body = self::hydrate((string) ($page['html'] ?? ''), $data, $sources, $fetchJson, $allowedHosts, $allowPrivate);
+        $body = self::hydrate((string) ($page['html'] ?? ''), $data, $sources, $fetchJson, $allowedHosts, $allowPrivate, $slots);
         $css = str_ireplace('</style', '<\/style', (string) ($page['css'] ?? ''));
         $js = (string) ($page['js'] ?? '');
 
@@ -172,11 +175,11 @@ final class WeePage
     // ─── Shared parts (header / footer / sidebar) ──────────────────────────────
 
     /** Port of `LAYOUT_CSS` in @litepageblocks/core. */
-    public const LAYOUT_CSS = ".wpb-layout__body{display:grid;grid-template-columns:minmax(0,1fr)}\n"
-        . "@media (min-width:900px){.wpb-layout--sidebar-left .wpb-layout__body{grid-template-columns:var(--wpb-sidebar-width,280px) minmax(0,1fr)}.wpb-layout--sidebar-right .wpb-layout__body{grid-template-columns:minmax(0,1fr) var(--wpb-sidebar-width,280px)}.wpb-layout--sidebar-right .wpb-layout__sidebar{order:2}.wpb-layout__sidebar>.wpb-part{position:sticky;top:0;max-height:100vh;overflow:auto}}\n"
-        . ".wpb-layout__main{min-width:0}\n"
-        . ".wpb-layout--header-overlay{position:relative}\n"
-        . '.wpb-layout.wpb-layout--header-overlay>.wpb-part--header{position:absolute;top:0;left:0;right:0;z-index:50;background:transparent}';
+    public const LAYOUT_CSS = ".lpb-layout__body{display:grid;grid-template-columns:minmax(0,1fr)}\n"
+        . "@media (min-width:900px){.lpb-layout--sidebar-left .lpb-layout__body{grid-template-columns:var(--lpb-sidebar-width,280px) minmax(0,1fr)}.lpb-layout--sidebar-right .lpb-layout__body{grid-template-columns:minmax(0,1fr) var(--lpb-sidebar-width,280px)}.lpb-layout--sidebar-right .lpb-layout__sidebar{order:2}.lpb-layout__sidebar>.lpb-part{position:sticky;top:0;max-height:100vh;overflow:auto}}\n"
+        . ".lpb-layout__main{min-width:0}\n"
+        . ".lpb-layout--header-overlay{position:relative}\n"
+        . '.lpb-layout.lpb-layout--header-overlay>.lpb-part--header{position:absolute;top:0;left:0;right:0;z-index:50;background:transparent}';
 
     /**
      * Port of `resolveLayout`: part ids a page uses (its own choice per area, else the site default).
@@ -216,10 +219,10 @@ final class WeePage
     {
         $side = $sidebarSide === 'right' ? 'right' : 'left';
         $parts = array_values(array_filter([$header, $page, $footer, $sidebar]));
-        $main = '<main class="wpb-layout__main">' . ($page['html'] ?? '') . '</main>';
+        $main = '<main class="lpb-layout__main">' . ($page['html'] ?? '') . '</main>';
         $body = $sidebar
-            ? '<div class="wpb-layout__body"><aside class="wpb-layout__sidebar">' . ($sidebar['html'] ?? '') . '</aside>' . $main . '</div>'
-            : '<div class="wpb-layout__body">' . $main . '</div>';
+            ? '<div class="lpb-layout__body"><aside class="lpb-layout__sidebar">' . ($sidebar['html'] ?? '') . '</aside>' . $main . '</div>'
+            : '<div class="lpb-layout__body">' . $main . '</div>';
         $heads = [];
         foreach ($parts as $p) {
             preg_match_all('/<[^>]+>/', (string) ($p['head'] ?? ''), $m);
@@ -228,8 +231,8 @@ final class WeePage
             }
         }
         return [
-            'html' => '<div class="wpb-layout' . ($sidebar ? ' wpb-layout--sidebar-' . $side : '') . ($header && $headerOverlay ? ' wpb-layout--header-overlay' : '') . '">' . ($header['html'] ?? '') . $body . ($footer['html'] ?? '') . '</div>',
-            'css' => self::mergeChunks([...array_map(fn ($p) => (string) ($p['css'] ?? ''), $parts), "/*wpb:layout*/\n" . self::LAYOUT_CSS]),
+            'html' => '<div class="lpb-layout' . ($sidebar ? ' lpb-layout--sidebar-' . $side : '') . ($header && $headerOverlay ? ' lpb-layout--header-overlay' : '') . '">' . ($header['html'] ?? '') . $body . ($footer['html'] ?? '') . '</div>',
+            'css' => self::mergeChunks([...array_map(fn ($p) => (string) ($p['css'] ?? ''), $parts), "/*lpb:layout*/\n" . self::LAYOUT_CSS]),
             'head' => implode('', array_keys($heads)),
             'js' => self::mergeChunks(array_map(fn ($p) => (string) ($p['js'] ?? ''), $parts)),
         ];
@@ -263,11 +266,11 @@ final class WeePage
         $site = [];
         $custom = [];
         foreach ($outputs as $text) {
-            foreach (preg_split('/(?=\/\*wpb:[^*\n]+\*\/\n)/', (string) $text) ?: [] as $piece) {
+            foreach (preg_split('/(?=\/\*lpb:[^*\n]+\*\/\n)/', (string) $text) ?: [] as $piece) {
                 if (trim($piece) === '') {
                     continue;
                 }
-                $key = preg_match('/^\/\*wpb:([^*\n]+)\*\/\n/', $piece, $m) ? $m[1] : null;
+                $key = preg_match('/^\/\*lpb:([^*\n]+)\*\/\n/', $piece, $m) ? $m[1] : null;
                 if ($key !== null && preg_match('/^(base|block:.+|site|reveal|active|layout)$/', $key)) {
                     if (isset($seen[$key])) {
                         continue;
@@ -307,6 +310,21 @@ final class WeePage
             }
             return preg_match('/^\s*(javascript|vbscript|data):/i', self::str($value)) ? '#' : self::escData($value);
         }, $html) ?? $html;
+    }
+
+    /**
+     * Replace `<!--lpb-slot:NAME-->...<!--/lpb-slot:NAME-->` markers with trusted host HTML.
+     * Missing slots keep their fallback/sample content (unwrapped).
+     *
+     * @param array<string, string> $slots
+     */
+    public static function applySlots(string $html, array $slots = []): string
+    {
+        return preg_replace_callback(
+            '/<!--lpb-slot:([a-z0-9-]+)-->(.*?)<!--\/lpb-slot:\1-->/s',
+            static fn (array $m): string => array_key_exists($m[1], $slots) ? (string) $slots[$m[1]] : $m[2],
+            $html,
+        ) ?? $html;
     }
 
     // ─── Port of @litepageblocks/core data helpers ───────────────────────────────────────
@@ -540,7 +558,7 @@ final class WeePage
     /**
      * A `$fetchJson` that adds credentials by the source's `auth` name. No redirects, size cap, timeout.
      *
-     *   WeePage::fetcher(auth: [
+     *   LpbPage::fetcher(auth: [
      *       'sipsn' => fn () => ['Authorization' => 'Bearer ' . env('SIPSN_TOKEN')],
      *       'user'  => ['headers' => fn () => ['Authorization' => 'Bearer ' . session('api_token')], 'hosts' => ['api.example.com']],
      *   ], onUnauthorized: fn (string $name) => $name === 'user' && refreshApiToken())
@@ -558,10 +576,10 @@ final class WeePage
             $name = isset($source['auth']) && $source['auth'] !== '' ? (string) $source['auth'] : null;
             $cred = null;
             if ($name !== null) {
-                $cred = $auth[$name] ?? throw new \RuntimeException("wpb: credential \"$name\" is not configured");
+                $cred = $auth[$name] ?? throw new \RuntimeException("lpb: credential \"$name\" is not configured");
                 $hosts = is_array($cred) ? ($cred['hosts'] ?? []) : [];
                 if ($hosts && self::checkSourceUrl($url, $hosts, true) !== null) {
-                    throw new \RuntimeException("wpb: credential \"$name\" may not be sent to this host");
+                    throw new \RuntimeException("lpb: credential \"$name\" may not be sent to this host");
                 }
             }
             $headers = static fn (): array => $cred === null ? [] : (array) (is_array($cred) ? $cred['headers'] : $cred)();
@@ -570,7 +588,7 @@ final class WeePage
                 [$status, $body] = self::request($url, $headers(), $timeout, $maxBytes);
             }
             if ($status < 200 || $status >= 300) {
-                throw new \RuntimeException("wpb: HTTP $status from $url");
+                throw new \RuntimeException("lpb: HTTP $status from $url");
             }
             return json_decode($body, true, 512, JSON_THROW_ON_ERROR);
         };
@@ -582,7 +600,7 @@ final class WeePage
         $lines = "Accept: application/json\r\n";
         foreach ($headers as $k => $v) {
             if (preg_match('/[\r\n]/', $k . $v)) {
-                throw new \RuntimeException('wpb: invalid header');
+                throw new \RuntimeException('lpb: invalid header');
             }
             $lines .= "$k: $v\r\n";
         }
@@ -591,7 +609,7 @@ final class WeePage
         $body = @file_get_contents($url, false, $ctx, 0, $maxBytes);
         $response = function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []);
         if ($body === false || !$response) {
-            throw new \RuntimeException("wpb: fetch failed for $url");
+            throw new \RuntimeException("lpb: fetch failed for $url");
         }
         preg_match('#^HTTP/\S+\s+(\d{3})#', (string) $response[0], $m);
         return [(int) ($m[1] ?? 0), $body];
@@ -599,7 +617,7 @@ final class WeePage
 
     /**
      * Editor proxy: the editor (option `proxyUrl`) calls `GET proxyUrl?url=…&source=…&auth=…`; answer with
-     * `response()->json(WeePage::proxy($request->query(), $fetch))`. Put the route behind admin auth.
+     * `response()->json(LpbPage::proxy($request->query(), $fetch))`. Put the route behind admin auth.
      * The URL goes through the same host check as page renders, and the credential's own `hosts`.
      *
      * @param array<string, mixed> $query url, source (id), auth (credential name, optional)
@@ -610,7 +628,7 @@ final class WeePage
         $hosts = $allowedHosts ?: self::ownHosts();
         $reason = $hosts ? self::checkSourceUrl($url, $hosts, $allowPrivate) : 'no allowed hosts';
         if ($reason !== null) {
-            throw new \InvalidArgumentException("wpb: source refused ($reason)");
+            throw new \InvalidArgumentException("lpb: source refused ($reason)");
         }
         $source = ['id' => (string) ($query['source'] ?? ''), 'url' => $url];
         if (!empty($query['auth'])) {
@@ -629,7 +647,7 @@ final class WeePage
         $ids = [];
         preg_match_all(self::TEMPLATE_RE, $html, $tpl, PREG_SET_ORDER);
         foreach ($tpl as $m) {
-            $ids[self::attr($m[1], 'data-wpb-source')] = true;
+            $ids[self::attr($m[1], 'data-lpb-source')] = true;
         }
         preg_match_all(self::VAR_RE, $html, $vars);
         foreach ($vars[2] ?? [] as $p) {
@@ -664,7 +682,7 @@ final class WeePage
     /** Port of `emptyMessage`. */
     public static function emptyMessage(string $text): string
     {
-        return '<p class="wpb-empty">' . self::escData($text) . '</p>';
+        return '<p class="lpb-empty">' . self::escData($text) . '</p>';
     }
 
     private static function findSource(array $sources, string $id): ?array
